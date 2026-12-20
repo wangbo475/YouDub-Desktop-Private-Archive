@@ -1,0 +1,15 @@
+.env*
+*.sqlite*
+*.log
+*.exe
+*.mp4
+*.jpg
+*.png
+node_modules/
+__pycache__/
+QuickPublish/*/
+QuickPublish/*.json
+tasks/
+uploads/
+models/
+runtime/

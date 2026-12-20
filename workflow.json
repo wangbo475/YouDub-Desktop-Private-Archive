@@ -1,0 +1,241 @@
+{
+  "format": "youdub.workflow",
+  "formatVersion": 1,
+  "id": "user.authorized-shorts-zh",
+  "title": "授权短视频 · 中文翻译与多平台发布准备",
+  "nodes": [
+    {
+      "id": "download",
+      "type": "youdub.download",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.download"
+      },
+      "config": {},
+      "autoContinue": true
+    },
+    {
+      "id": "prepare",
+      "type": "youdub.prepare",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.media"
+      },
+      "config": {},
+      "autoContinue": true
+    },
+    {
+      "id": "recognize",
+      "type": "youdub.transcribe",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "whisper",
+        "model": "large-v3-turbo",
+        "device": "auto"
+      },
+      "config": {
+        "sourceLanguage": "auto"
+      },
+      "autoContinue": true
+    },
+    {
+      "id": "translate",
+      "type": "youdub.translate",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "openai",
+        "model": "deepseek-flash"
+      },
+      "config": {
+        "sourceLanguage": "auto",
+        "targetLanguage": "zh"
+      },
+      "autoContinue": true
+    },
+    {
+      "id": "export",
+      "type": "youdub.export",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.media"
+      },
+      "config": {
+        "sourceLanguage": "auto",
+        "targetLanguage": "zh",
+        "renderSubtitles": true
+      },
+      "autoContinue": true
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": {
+        "nodeId": "download",
+        "portId": "video"
+      },
+      "target": {
+        "nodeId": "prepare",
+        "portId": "video"
+      }
+    },
+    {
+      "id": "e2",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "sourceAudio"
+      },
+      "target": {
+        "nodeId": "recognize",
+        "portId": "audio"
+      }
+    },
+    {
+      "id": "e3",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "mediaInfo"
+      },
+      "target": {
+        "nodeId": "recognize",
+        "portId": "mediaInfo"
+      }
+    },
+    {
+      "id": "e4",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "translate",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "e5",
+      "source": {
+        "nodeId": "download",
+        "portId": "video"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "video"
+      }
+    },
+    {
+      "id": "e6",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "mediaInfo"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "mediaInfo"
+      }
+    },
+    {
+      "id": "e7",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "e8",
+      "source": {
+        "nodeId": "translate",
+        "portId": "translation"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "translation"
+      }
+    }
+  ],
+  "inputs": [],
+  "outputs": [
+    {
+      "id": "video",
+      "label": "视频",
+      "kind": "artifact",
+      "schemaId": "video/mp4/v1",
+      "required": true,
+      "source": {
+        "nodeId": "export",
+        "portId": "video"
+      }
+    },
+    {
+      "id": "source-subtitles",
+      "label": "原文字幕",
+      "kind": "artifact",
+      "schemaId": "application/x-subrip/v1",
+      "required": true,
+      "source": {
+        "nodeId": "export",
+        "portId": "sourceSubtitles"
+      }
+    },
+    {
+      "id": "translated-subtitles",
+      "label": "译文字幕",
+      "kind": "artifact",
+      "schemaId": "application/x-subrip/v1",
+      "required": true,
+      "source": {
+        "nodeId": "export",
+        "portId": "translatedSubtitles"
+      }
+    },
+    {
+      "id": "cover",
+      "label": "原始封面（供 Gemini 参考）",
+      "kind": "artifact",
+      "schemaId": "image/jpeg/v1",
+      "required": false,
+      "source": {
+        "nodeId": "download",
+        "portId": "cover"
+      }
+    }
+  ],
+  "presentation": {
+    "positions": {
+      "prepare": {
+        "x": 320,
+        "y": 120
+      },
+      "recognize": {
+        "x": 640,
+        "y": 120
+      },
+      "translate": {
+        "x": 960,
+        "y": 120
+      },
+      "export": {
+        "x": 1280,
+        "y": 120
+      },
+      "$outputs": {
+        "x": 1600,
+        "y": 120
+      },
+      "download": {
+        "x": 0,
+        "y": 120
+      }
+    },
+    "viewport": {
+      "x": 40,
+      "y": 40,
+      "zoom": 0.55
+    }
+  },
+  "description": "输入已授权视频链接，保留原声并生成中文字幕。导出后在本地发布队列处理 Gemini 标题、封面和平台发布记录。"
+}
