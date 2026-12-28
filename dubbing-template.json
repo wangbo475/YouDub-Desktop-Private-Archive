@@ -1,0 +1,417 @@
+{
+  "format": "youdub.workflow",
+  "formatVersion": 1,
+  "id": "youdub.dubbing",
+  "title": "视频配音",
+  "nodes": [
+    {
+      "id": "prepare",
+      "type": "youdub.prepare",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.media"
+      },
+      "config": {},
+      "autoContinue": true
+    },
+    {
+      "id": "separate",
+      "type": "youdub.separate",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "demucs",
+        "model": "htdemucs",
+        "device": "auto"
+      },
+      "config": {},
+      "autoContinue": true
+    },
+    {
+      "id": "recognize",
+      "type": "youdub.transcribe",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "whisper",
+        "model": "large-v3-turbo",
+        "device": "auto"
+      },
+      "config": {
+        "sourceLanguage": "auto"
+      },
+      "autoContinue": true
+    },
+    {
+      "id": "translate",
+      "type": "youdub.translate",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "openai"
+      },
+      "config": {
+        "sourceLanguage": "auto",
+        "targetLanguage": "zh"
+      },
+      "autoContinue": true
+    },
+    {
+      "id": "reference",
+      "type": "youdub.reference",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.media"
+      },
+      "config": {},
+      "autoContinue": true
+    },
+    {
+      "id": "synthesize",
+      "type": "youdub.synthesize",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "voxcpm",
+        "model": "VoxCPM2",
+        "device": "auto"
+      },
+      "config": {
+        "targetLanguage": "zh",
+        "voice": {
+          "mode": "source_clone"
+        }
+      },
+      "autoContinue": true
+    },
+    {
+      "id": "mix",
+      "type": "youdub.mix",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.media"
+      },
+      "config": {
+        "keepBackground": true
+      },
+      "autoContinue": true
+    },
+    {
+      "id": "export",
+      "type": "youdub.export",
+      "typeVersion": "1.0.0",
+      "provider": {
+        "id": "youdub.media"
+      },
+      "config": {
+        "sourceLanguage": "auto",
+        "targetLanguage": "zh",
+        "renderSubtitles": false
+      },
+      "autoContinue": true
+    }
+  ],
+  "edges": [
+    {
+      "id": "d1",
+      "source": {
+        "nodeId": "$inputs",
+        "portId": "video"
+      },
+      "target": {
+        "nodeId": "prepare",
+        "portId": "video"
+      }
+    },
+    {
+      "id": "d2",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "sourceAudio"
+      },
+      "target": {
+        "nodeId": "separate",
+        "portId": "sourceAudio"
+      }
+    },
+    {
+      "id": "d3",
+      "source": {
+        "nodeId": "separate",
+        "portId": "vocals"
+      },
+      "target": {
+        "nodeId": "recognize",
+        "portId": "audio"
+      }
+    },
+    {
+      "id": "d4",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "mediaInfo"
+      },
+      "target": {
+        "nodeId": "recognize",
+        "portId": "mediaInfo"
+      }
+    },
+    {
+      "id": "d5",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "translate",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "d6",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "reference",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "d7",
+      "source": {
+        "nodeId": "separate",
+        "portId": "vocals"
+      },
+      "target": {
+        "nodeId": "reference",
+        "portId": "audio"
+      }
+    },
+    {
+      "id": "d8",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "synthesize",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "d9",
+      "source": {
+        "nodeId": "translate",
+        "portId": "translation"
+      },
+      "target": {
+        "nodeId": "synthesize",
+        "portId": "translation"
+      }
+    },
+    {
+      "id": "d10",
+      "source": {
+        "nodeId": "reference",
+        "portId": "references"
+      },
+      "target": {
+        "nodeId": "synthesize",
+        "portId": "references"
+      }
+    },
+    {
+      "id": "d11",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "mix",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "d12",
+      "source": {
+        "nodeId": "synthesize",
+        "portId": "speechAudio"
+      },
+      "target": {
+        "nodeId": "mix",
+        "portId": "speechAudio"
+      }
+    },
+    {
+      "id": "d13",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "mediaInfo"
+      },
+      "target": {
+        "nodeId": "mix",
+        "portId": "mediaInfo"
+      }
+    },
+    {
+      "id": "d14",
+      "source": {
+        "nodeId": "separate",
+        "portId": "background"
+      },
+      "target": {
+        "nodeId": "mix",
+        "portId": "background"
+      }
+    },
+    {
+      "id": "d15",
+      "source": {
+        "nodeId": "$inputs",
+        "portId": "video"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "video"
+      }
+    },
+    {
+      "id": "d16",
+      "source": {
+        "nodeId": "prepare",
+        "portId": "mediaInfo"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "mediaInfo"
+      }
+    },
+    {
+      "id": "d17",
+      "source": {
+        "nodeId": "recognize",
+        "portId": "transcript"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "transcript"
+      }
+    },
+    {
+      "id": "d18",
+      "source": {
+        "nodeId": "translate",
+        "portId": "translation"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "translation"
+      }
+    },
+    {
+      "id": "d19",
+      "source": {
+        "nodeId": "mix",
+        "portId": "finalAudio"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "finalAudio"
+      }
+    },
+    {
+      "id": "d20",
+      "source": {
+        "nodeId": "mix",
+        "portId": "dubbedTimeline"
+      },
+      "target": {
+        "nodeId": "export",
+        "portId": "dubbedTimeline"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "video",
+      "label": "视频",
+      "required": true,
+      "kind": "artifact",
+      "schemaId": "file/v1",
+      "acceptedMimeTypes": [
+        "video/*"
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "id": "video",
+      "label": "配音视频",
+      "kind": "artifact",
+      "schemaId": "video/mp4/v1",
+      "required": true,
+      "source": {
+        "nodeId": "export",
+        "portId": "video"
+      }
+    },
+    {
+      "id": "audio",
+      "label": "配音音频",
+      "kind": "artifact",
+      "schemaId": "audio/wav/v1",
+      "required": true,
+      "source": {
+        "nodeId": "export",
+        "portId": "audio"
+      }
+    }
+  ],
+  "presentation": {
+    "positions": {
+      "$inputs": {
+        "x": 0,
+        "y": 120
+      },
+      "prepare": {
+        "x": 320,
+        "y": 120
+      },
+      "separate": {
+        "x": 640,
+        "y": 120
+      },
+      "recognize": {
+        "x": 960,
+        "y": 120
+      },
+      "translate": {
+        "x": 1280,
+        "y": 0
+      },
+      "reference": {
+        "x": 1280,
+        "y": 340
+      },
+      "synthesize": {
+        "x": 1600,
+        "y": 120
+      },
+      "mix": {
+        "x": 1920,
+        "y": 120
+      },
+      "export": {
+        "x": 2240,
+        "y": 120
+      },
+      "$outputs": {
+        "x": 2560,
+        "y": 120
+      }
+    },
+    "viewport": {
+      "x": 40,
+      "y": 40,
+      "zoom": 0.5
+    }
+  }
+}

@@ -61,7 +61,18 @@ async function closeGuide(p){
  if(await overlay.isVisible())throw Error('快手新手引导未关闭，请关闭引导后重试');
 }
 const biliTitle='input[placeholder*="标题"],textarea[placeholder*="标题"],.video-title input,.title-container input,.video-title textarea,.title-container textarea,input[aria-label="标题"]';
-async function biliUpload(p,file,report=()=>{},limit=90000){
+async function biliUpload(p,file,report=()=>{},limit=90000,fallbackAfter=12000){
+ let started=false;
+ const traffic=req=>{
+  const u=new URL(req.url());
+  if(/(^|\.)(bilibili\.com|biliupcdn\.com|bilivideo\.com)$/.test(u.hostname)&&(/preupload|upos/i.test(u.pathname)||req.method()==="POST"&&/upload/i.test(u.pathname)||req.method()==='PUT'))started=true;
+ };
+ p.on('request',traffic);
+ try{
+ await p.waitForLoadState('load',{timeout:8000}).catch(()=>{});
+ if(limit>=90000)await sleep(1500);
+ let fallback=false;
+
  const area=p.locator('.upload-area').filter({visible:true});
  const drag=await area.count()===1&&await p.getByText(/拖拽到此区域|拖拽视频|拖动视频/).filter({visible:true}).count()>0;
  const method=drag?'拖放':'文件选择框';
@@ -96,11 +107,19 @@ async function biliUpload(p,file,report=()=>{},limit=90000){
   if(reason)throw Error('B站提示：'+reason[0]);
   const next=/上传中|转码中|上传完成|上传成功|分P管理/.test(body)?'已有上传进度，等待稿件编辑器':/点击上传或将视频拖拽/.test(body)?'仍在初始上传页':'等待标题输入框';
   if(next!==phase){phase=next;report('B站'+phase)}
+  if(next.startsWith('已有')||/上传中|上传完成|上传成功|转码|分P管理|\b\d+%|视频处理中/.test(body)||await p.locator('[role=progressbar]:visible').count())started=true;
+  if(drag&&!fallback&&!started&&Date.now()-start>=fallbackAfter&&next==='仍在初始上传页'&&await exact(p,'上传视频').isVisible()){
+   if(/验证|登录后投稿|请先登录|账号异常|上传受限/.test(body))throw Error('B站要求登录或验证，请检查投稿页面');
+   fallback=true;
+   report('B站未检测到上传请求或进度，改用文件选择框一次，保留已有草稿');
+   await chooseBiliFile(p,file,()=>started);
+  }
   await sleep(400);
  }
- throw Error('B站'+method+'后'+phase+'，未重复上传。请核对草稿及页面提示');
+ throw Error('B站'+(fallback?'拖放和文件选择框均未进入编辑页':method+'后'+phase)+(fallback?'，已停止。':'，未重复上传。')+'请检查草稿及页面提示');
+ }finally{p.off('request',traffic)}
 }
-async function chooseBiliFile(p,file){
+async function chooseBiliFile(p,file,hasStarted=()=>false){
  const trigger=exact(p,'上传视频');
  await trigger.waitFor({timeout:30000});
  await trigger.scrollIntoViewIfNeeded();
@@ -122,22 +141,27 @@ async function chooseBiliFile(p,file){
  })();
  const accept=await chooser.element().getAttribute('accept')||'';
  if(accept&&!/video|mp4|mov|mkv|flv|\*\/\*/i.test(accept))throw Error('B站打开的不是视频选择框，已停止');
- await chooser.setFiles(file);
+ if(!hasStarted()&&!await p.locator(biliTitle).filter({visible:true}).count())await chooser.setFiles(file);
 
 }
 async function upload(p,n,j){
+ if(n==='B站'){
+  origin(p,n);
+  if(await p.getByText(/请先登录|登录后投稿|请完成验证/).filter({visible:true}).count())throw Error('请先在本组登录或验证B站账号');
+ }
  await p.getByText(/上传视频|点击上传|拖拽视频|上传时长|选择视频/).first().waitFor({timeout:30000});origin(p,n);
  
- if(n==='B站')return biliUpload(p,path.resolve(j.id,'video.mp4'),msg=>{stage(j.id,n,msg);log(j.id,n,msg)});
+ if(n==='B站')return biliUpload(p,path.resolve(assetDir(j),'video.mp4'),msg=>{stage(j.id,n,msg);log(j.id,n,msg)});
  let all=p.locator('input[type=file]'),target;
  for(let i=0;i<await all.count();i++){let a=await all.nth(i).getAttribute('accept')||'';if(/video|mp4/i.test(a)){target=all.nth(i);break}}
- if(!target){let [fc]=await Promise.all([p.waitForEvent('filechooser'),p.getByText(/^(上传视频|点击上传或将视频拖拽到此区域|拖拽视频到此或点击上传)$/).first().click()]);await fc.setFiles(path.resolve(j.id,'video.mp4'));return}
- origin(p,n);await target.setInputFiles(path.resolve(j.id,'video.mp4'));
+ if(!target){let [fc]=await Promise.all([p.waitForEvent('filechooser'),p.getByText(/^(上传视频|点击上传或将视频拖拽到此区域|拖拽视频到此或点击上传)$/).first().click()]);await fc.setFiles(path.resolve(assetDir(j),'video.mp4'));return}
+ origin(p,n);await target.setInputFiles(path.resolve(assetDir(j),'video.mp4'));
 }
+function assetDir(j){const dir=j.aiDub?path.join('dubbed',j.id):j.id;return j.hasTitleBar===false&&!j.original?path.join(dir,'subtitles-only'):dir}
 function platformCopy(n,j,title){
  if(typeof title!=='string'||!title.trim()||/[\r\n]/.test(title))throw Error('标题译文无效');
  if(!j.original&&(!j.author?.trim()||!j.url?.trim()))throw Error('缺少原作者或视频来源');
- const credit=j.original?'':['原作者：'+j.author+'（YouTube）','原视频：'+j.url,'','已获原作者授权。我为这段视频制作了中文翻译和字幕，保留了原声和原作者水印。','中文标题使用 AI 辅助翻译。欢迎在评论区指出翻译中值得商榷的地方。'].join('\n');
+ const credit=j.original?'':['原作者：'+j.author+'（YouTube）','原视频：'+j.url,'',j.aiDub?'已获原作者授权。本视频使用 AI 中文配音，配有中文字幕，保留原作者水印。':'已获原作者授权。我为这段视频制作了中文翻译和字幕，保留了原声和原作者水印。',(j.hasTitleBar===false?'字幕':'中文标题')+'使用 AI 辅助翻译。欢迎在评论区指出翻译中值得商榷的地方。'].join('\n');
  if(n==='快手'||n==='视频号')return {title,caption:title};
  if(n==='B站')return {title,desc:credit||title};
  throw Error('未知平台');
@@ -287,12 +311,12 @@ async function post(n,j,title,state,commit){
  let desc=copy.desc,button,captionField;
  if(n==='B站'){
  await field(p,biliTitle,title);
- if(j.original){stage(j.id,n,'选择自制声明');await originalOption(p,n)}else{stage(j.id,n,'选择含AI生成内容');await biliAI(p)}
+ if(j.original){stage(j.id,n,'选择自制声明');await originalOption(p,n);if(j.aiDub)await biliAI(p)}else{stage(j.id,n,'选择含AI生成内容');await biliAI(p)}
  captionField=await field(p,'[contenteditable=true]',desc);
  stage(j.id,n,'填写标签');let tag=p.locator('input[placeholder*="创建标签"]').first();await tag.fill(j.original?'原创':'中文字幕');await tag.press('Enter');
  stage(j.id,n,'打开封面制作');
  if(!await exact(p,'封面制作').isVisible())await p.getByText(/^(添加封面|更换封面|修改封面|编辑封面)$/).filter({visible:true}).first().click();
- await finishCover(p,j.id,n);
+ await finishCover(p,assetDir(j),n,msg=>stage(j.id,n,msg));
  button='立即投稿';
  }else if(n==='快手'){
  await closeGuide(p);
@@ -301,7 +325,7 @@ async function post(n,j,title,state,commit){
  }else{
  captionField=await field(p,'textarea[placeholder*="描述"],[data-placeholder*="描述"][contenteditable],[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"][contenteditable],body[contenteditable]',copy.caption);
  let short=p.locator('input[placeholder*="短标题"],input[placeholder*="概括"]').first();if(await short.isVisible()){
- const value=shortTitle(title);
+ const value=j.hasTitleBar===false?(shortTitle(title).slice(0,16).trim()||'中文字幕'):shortTitle(title);
  if(!value||value.length>16)throw Error('视频号短标题为空或超过16字，请人工核对');
  await short.fill(value);
  if(await short.inputValue()!==value)throw Error('短标题未正确写入');
@@ -322,7 +346,7 @@ async function post(n,j,title,state,commit){
  if(n!=='B站'){
  const img=p.locator('input[type=file][accept*="image"],input[type=file][accept*="jpg"]').first();
  if(await img.count() && await exact(p,'上传封面').isVisible()){
- await img.setInputFiles(path.resolve(j.id,'cover.jpg'));
+ await img.setInputFiles(path.resolve(assetDir(j),'cover.jpg'));
  const modal=p.locator('[role=dialog],.ant-modal').filter({visible:true}).last();
  if(await modal.isVisible())await modal.getByText(/^(确定|完成|保存|确认)$/).last().click()
  }}
@@ -362,46 +386,62 @@ async function post(n,j,title,state,commit){
  state[n]='已提交';commit();log(j.id,n,'已收到成功回执')
 }
 function pending(s,n){return !s[n]||s[n]==='需登录或检查页面'}
-function retryTargets(s,only){
- return Object.keys(urls).filter(n=>only?n===only&&s[n]==='待核对回执':pending(s,n));
+function retryTargets(s,only,targets=Object.keys(urls)){
+ return Object.keys(urls).filter(n=>targets.includes(n)).filter(n=>only?n===only&&s[n]==='待核对回执':pending(s,n));
+}
+function groupPaths(g,v){
+ if(!/^(default|[a-f0-9]{32})$/.test(g))throw Error('无效小组');
+ return {folder:path.join(process.env.LOCALAPPDATA,'YouDubPublisher',g==='default'?'Edge':'Edge-'+g),file:v+(g==='default'?'/platforms.json':'/platforms-'+g+'.json')};
+}
+function publisherOptions(){
+ return {channel:'msedge',headless:false,viewport:null,args:['--no-proxy-server']};
 }
 async function main(){
  const v=process.argv[2];
  if(v==='--check'){assert(!pending({快手:'待核对回执'},'快手'));assert(!pending({B站:'已提交'},'B站'));assert(pending({},'视频号'));return}
  if(v!=='login'&&!/^[a-zA-Z0-9_-]{11}$/.test(v))throw Error('无效参数')
+ const g=process.argv.find(x=>x.startsWith('--group='))?.slice(8)??'default';
+ const {folder,file}=groupPaths(g,v);
+ const targets=process.argv.find(x=>x.startsWith('--targets='))?.slice(10).split(',')??Object.keys(urls);
+ if(!targets.length||targets.some(n=>!Object.hasOwn(urls,n)))throw Error('发布平台无效');
  const only=process.argv.find(x=>x.startsWith('--confirmed-only='))?.slice('--confirmed-only='.length);
- if(v!=='login'&&!retryTargets(read(v+'/platforms.json',{}),only).length){
+ if(v!=='login'&&!retryTargets(read(file,{}),only,targets).length){
   const msg='没有可重试的平台，请核对平台回执';
   log(v,msg);save(v+'/progress.json',{step:msg,detail:msg});return;
  }
- const folder=path.join(process.env.LOCALAPPDATA,'YouDubPublisher','Edge');
- ctx=await chromium.launchPersistentContext(folder,{channel:'msedge',headless:false,viewport:null});
+
+ ctx=await chromium.launchPersistentContext(folder,publisherOptions());
  try{
  if(v==='login'){
  const done=new Promise(r=>ctx.once('close',r));
  await Promise.all(Object.keys(urls).map(n=>site(n).catch(e=>log(n,e.stack))));await done;return
  }
- let j=read(v+'/ready.json',null);j.id=v;
+ let j=read(v+'/ready-'+g+'.json',null)||read(v+'/ready.json',null);j.id=v;
  if(j.original){
   assert(!j.url&&!j.author&&v==='O'+j.hash.slice(0,10));
   const h=require('crypto').createHash('sha256');
   for await(const chunk of fs.createReadStream(v+'/video.mp4'))h.update(chunk);
   assert(h.digest('hex')===j.hash);
+  if(j.aiDub){
+   const dubbed=require('crypto').createHash('sha256');
+   for await(const chunk of fs.createReadStream(path.join(assetDir(j),'video.mp4')))dubbed.update(chunk);
+   assert(dubbed.digest('hex')===j.dubHash);
+  }
  }else assert(typeof j.author==='string' && j.author.trim() && !/^(NA|none|null)$|[\r\n]/i.test(j.author) && j.url==='https://www.youtube.com/shorts/'+v && v!=='AGwhaywRfrY');
- let f=v+'/platforms.json',s=read(f,{}),commit=()=>save(f,s);
- for(let n of retryTargets(s,only)){
+ let f=file,s=read(f,{}),commit=()=>save(f,s);
+ for(let n of retryTargets(s,only,targets)){
  try{await post(n,j,j.title,s,commit)}
  catch(e){if(pending(s,n))s[n]='需登录或检查页面';commit();await inspectFailure(v,n,e)}
  }
  }finally{
-  if(failed && process.argv[3]!=='--queue' && ctx.pages().length){
+  if(failed && !process.argv.includes('--queue') && ctx.pages().length){
    stage(v,'','有平台未完成，已保留现场。请勿手动重复提交；查看后关闭专用 Edge 窗口。');
    log(v,'任务未全部完成，保留专用窗口供检查；关闭整个专用窗口后可重试。');
    await new Promise(resolve=>{ctx.once('close',resolve);if(!ctx.pages().length)resolve()});
   }else await ctx.close().catch(()=>{});
  }
 }
-module.exports={retryTargets,biliAI,closeGuide,biliUpload,confirmChannels,pending,verifyCredit,originalOption,shortTitle,platformCopy,uploading,sendWhenReady,finishCover};
+module.exports={assetDir,publisherOptions,groupPaths,retryTargets,biliAI,closeGuide,biliUpload,confirmChannels,pending,verifyCredit,originalOption,shortTitle,platformCopy,uploading,sendWhenReady,finishCover};
 if(require.main===module)main().catch(e=>{
  const detail=String(e.stack||e.message||e);
  console.error(detail);log('程序退出',detail);process.exitCode=1

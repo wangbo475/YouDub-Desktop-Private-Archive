@@ -194,6 +194,9 @@ def _resolve_js_runtimes() -> dict[str, dict[str, str]]:
     env_node = os.getenv("YOUDUB_NODE_PATH", "").strip()
     if env_node and Path(env_node).is_file():
         runtimes["node"] = {"path": str(Path(env_node).resolve())}
+    node = Path(__file__).resolve().parents[4] / 'QuickPublish' / 'node.exe'
+    if node.is_file():
+        runtimes.setdefault("node", {"path": str(node)})
     for runtime_name, binary in (("deno", "deno"), ("node", "node"), ("bun", "bun"), ("quickjs", "qjs")):
         if runtime_name in runtimes:
             continue
@@ -350,6 +353,74 @@ def _save_thumbnail(work_dir: Path, downloaded_path: Path, ffmpeg_exec: str) -> 
     return None
 
 
+def _local_source(url, work, ffmpeg, cancel):
+    import time
+    import json
+    parsed = urllib.parse.urlparse(url)
+    vid = (urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+           if parsed.path == "/watch" else parsed.path.rstrip("/").split("/")[-1])
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+        return None
+    inbox = Path.home() / "Downloads"
+    def locate():
+        for folder in (inbox, inbox / "YouDub"):
+            exact = folder / (vid + ".mp4")
+            if exact.is_file():
+                return exact
+            matches = [f for f in folder.glob("*.mp4") if f.is_file() and
+                       re.search(r"(?<![A-Za-z0-9_-])" + re.escape(vid) + r"(?![A-Za-z0-9_-])", f.stem)]
+            if len(matches) == 1:
+                return matches[0]
+        return inbox / (vid + ".mp4")
+    cancel()
+    src = locate()
+    if src.is_file() and not src.is_symlink() and src.stat().st_size:
+        before = src.stat()
+        time.sleep(1)
+        cancel()
+        if src.exists() and before.st_mtime_ns == src.stat().st_mtime_ns:
+            probe = Path(ffmpeg).with_name("ffprobe.exe")
+            result = subprocess.run([str(probe), "-v", "error", "-protocol_whitelist", "file",
+                "-f", "mov", "-show_entries", "format=duration:stream=codec_type",
+                "-of", "json", str(src)], capture_output=True, timeout=30, creationflags=NO_WINDOW)
+            data = json.loads(result.stdout or b"{}")
+            duration = float(data.get("format", {}).get("duration") or 0)
+            if not result.returncode and duration > 0 and any(
+                    x.get("codec_type") == "video" for x in data.get("streams", [])):
+                dest = work / "source.mp4"
+                shutil.copyfile(src, dest)
+                cancel()
+                return dest, {"title": vid, "sourceUrl": url, "duration": duration}
+    return None
+
+
+def _login_challenge(error):
+    msg = str(error).lower()
+    return any(token in msg for token in ("sign in to confirm", "not a bot", "login required", "sign in to view"))
+
+
+def youtube_profile():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "YouDub" / "YouTubeFirefox"
+
+
+def _verify_clip(path, ffmpeg, expected):
+    import json
+    probe = Path(ffmpeg).with_name("ffprobe.exe")
+    if not probe.is_file():
+        return
+    check = subprocess.run([str(probe), "-v", "error", "-protocol_whitelist", "file",
+        "-show_entries", "format=duration:stream=codec_type,duration", "-of", "json", str(path)],
+        capture_output=True, timeout=45, creationflags=NO_WINDOW)
+    data = json.loads(check.stdout or b"{}")
+    duration = float(data.get("format", {}).get("duration") or 0)
+    streams = {stream.get("codec_type") for stream in data.get("streams", [])}
+    if check.returncode or duration <= 0 or not {"audio", "video"}.issubset(streams):
+        raise AppError(422, "DOWNLOAD_INCOMPLETE", "文件缺少音轨、视频轨或有效时长，请重试下载。")
+    if expected and duration + max(2, float(expected) * .03) < float(expected):
+        raise AppError(422, "DOWNLOAD_INCOMPLETE", "视频时长明显短于原片，请重试下载。")
+    return duration
+
+
 def _download_media(
     raw_url: str,
     work_dir: Path,
@@ -382,6 +453,13 @@ def _download_media(
     ffmpeg_exec = ffmpeg_location or ffmpeg_binary()
     ffmpeg_dir = str(Path(ffmpeg_exec).parent) if Path(ffmpeg_exec).is_file() else (shutil.which(ffmpeg_exec) and str(Path(shutil.which(ffmpeg_exec) or "").parent))
 
+    youtube_video = os.name == "nt" and not audio_only and is_youtube_url(target_url)
+    if youtube_video:
+        local = _local_source(target_url, work_dir, ffmpeg_exec, _cancel_guard)
+        if local:
+            _verify_clip(local[0], ffmpeg_exec, None)
+            return local
+
     def _hook(status: dict[str, Any]) -> None:
         _cancel_guard()
         if progress is None:
@@ -400,7 +478,11 @@ def _download_media(
         "outtmpl": str(work_dir / "source.%(ext)s"),
         "format": "bestaudio/best" if audio_only else "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "noplaylist": True,
-        "retries": 0,
+        "retries": 4 if youtube_video else 0,
+        **({"skip_unavailable_fragments": False, "continuedl": True, "fragment_retries": 4, "socket_timeout": 25,
+            "retry_sleep_functions": {"http": lambda n: min(8, 2 ** (n - 1)),
+                                      "fragment": lambda n: min(8, 2 ** (n - 1))}}
+           if youtube_video else {}),
         "ignoreerrors": False,
         "quiet": True,
         "no_warnings": True,
@@ -445,8 +527,11 @@ def _download_media(
                     if not matches:
                         raise AppError(502, "DOWNLOAD_FAILED", "yt-dlp did not produce a downloaded video file.")
                     downloaded_path = matches[0]
+            if youtube_video:
+                _verify_clip(downloaded_path, ffmpeg_exec, info.get("duration"))
             meta = {
                 "title": info.get("title") or downloaded_path.stem,
+                "author": info.get("uploader_id") or info.get("channel") or info.get("uploader") or "",
                 "sourceUrl": target_url,
                 "duration": info.get("duration"),
             }
@@ -456,27 +541,45 @@ def _download_media(
                     meta["coverPath"] = str(cover)
             return downloaded_path, meta
 
-    try:
+    def _attempt(opts):
         try:
-            return _run_download(options)
+            return _run_download(opts)
         except yt_dlp.utils.DownloadError as first_exc:
-            if not (is_youtube_url(target_url) and _is_sabr_or_format_error(first_exc)):
+            if _login_challenge(first_exc) or not (is_youtube_url(target_url) and _is_sabr_or_format_error(first_exc)):
                 raise
             _cancel_guard()
             _cleanup_partial_downloads(work_dir)
-            fallback_options = {
-                **options,
-                "extractor_args": {"youtube": {"player_client": _youtube_fallback_clients(has_cookies=has_cookiefile)}},
-            }
-            if progress is not None:
+            clients = _youtube_fallback_clients(has_cookies=bool(opts.get("cookiefile") or opts.get("cookiesfrombrowser")))
+            if progress:
                 progress(None, f"Retrying source {media_type} download with fallback client")
-            return _run_download(fallback_options)
+            return _run_download({**opts, "extractor_args": {"youtube": {"player_client": clients}}})
+
+    use_firefox = youtube_video and not has_cookiefile and (youtube_profile() / "cookies.sqlite").is_file()
+    if use_firefox:
+        options["cookiesfrombrowser"] = ("firefox", str(youtube_profile()))
+    try:
+        _cancel_guard()
+        if youtube_video and progress:
+            progress(None, "yt-dlp 正在使用 YouTube 专用登录配置下载" if use_firefox else "yt-dlp 正在下载原片")
+        return _attempt(options)
     except BaseException as exc:
         # Never leave half-downloaded files when aborted or rejected cleanly.
         _cleanup_partial_downloads(work_dir)
         if isinstance(exc, yt_dlp.utils.RejectedVideoReached):
             raise AppError(422, "UNSUPPORTED_MEDIA", str(exc) or "Live streams are not supported.") from exc
+        if youtube_video and isinstance(exc, yt_dlp.utils.DownloadError) and _login_challenge(exc):
+            reason = ("YouTube 仍要求验证。请在「登录 YouTube」中确认原片可播放，关闭登录窗口后重试。"
+                      if use_firefox else "YouTube 要求验证，请点击「登录 YouTube」登录后重试，无需手动下载。")
+            if has_cookiefile:
+                reason = "YouTube 未接受设置中指定的登录文件，请更新或清除它后重试。"
+            raise AppError(422, "YOUTUBE_LOGIN_REQUIRED", reason) from exc
+        if use_firefox and ("cookie" in str(exc).lower() or type(exc).__name__=="CookieLoadError"):
+            raise AppError(422, "YOUTUBE_SESSION_ERROR", "专用登录配置不可用，请关闭登录窗口后重试。") from exc
         if isinstance(exc, yt_dlp.utils.DownloadError):
+            message = str(exc).lower()
+            reset = any(x in message for x in ("10054", "connectionreseterror", "connection reset by peer"))
+            if youtube_video and reset:
+                raise AppError(502, "DOWNLOAD_NETWORK_ERROR", "yt-dlp 下载连接被重置（10054），请检查网络或代理后重试。") from exc
             classified = _classify_download_error(exc, has_cookies=has_cookiefile)
             if classified is not None:
                 raise classified from exc
